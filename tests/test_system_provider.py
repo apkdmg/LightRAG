@@ -97,6 +97,12 @@ class _FakeRag:
     def set_role_llm_metadata(self, role, **metadata):
         self.billing[role] = metadata["billing"]
 
+    def set_role_llm_pool(self, role, runner):
+        pools = self.__dict__.setdefault("pools", {})
+        changed = pools.get(role) is not runner
+        pools[role] = runner
+        return changed
+
     def get_llm_role_config(self, role=None):
         current = self.roles[role]
         return {

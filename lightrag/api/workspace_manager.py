@@ -161,6 +161,11 @@ class WorkspaceManager:
         """Instances already in memory. Reading this loads nothing."""
         return [entry[0] for entry in self._instances.values()]
 
+    def loaded_instance(self, workspace_id: str) -> Optional[LightRAG]:
+        """The workspace's instance if it is in memory, else None. Loads nothing."""
+        entry = self._instances.get(workspace_id)
+        return entry[0] if entry is not None else None
+
     async def _create_instance(self, workspace_id: str) -> LightRAG:
         """Build and initialize a new LightRAG instance for a workspace."""
         rag = self._instance_factory(workspace_id)

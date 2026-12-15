@@ -90,6 +90,16 @@ _data_init_lock: Optional[LockType] = None
 # Manager for all keyed locks
 _storage_keyed_lock: Optional["KeyedUnifiedLock"] = None
 
+# How many keyed locks the current task holds. Read by the LLM provider pool:
+# a call made while holding a lock must not queue, because everything else that
+# needs the same key would queue behind it.
+_keyed_locks_held: ContextVar[int] = ContextVar("keyed_locks_held", default=0)
+
+
+def holding_storage_lock() -> bool:
+    """True when the current task holds a keyed (entity, relation or namespace) lock."""
+    return _keyed_locks_held.get() > 0
+
 # async locks for coroutine synchronization in multiprocess mode
 _async_locks: Optional[Dict[str, asyncio.Lock]] = None
 
@@ -896,6 +906,7 @@ class _KeyedLockContext:
                     )
                     raise
 
+            _keyed_locks_held.set(_keyed_locks_held.get() + 1)
             return self
 
         except BaseException:
@@ -979,6 +990,7 @@ class _KeyedLockContext:
     async def __aexit__(self, exc_type, exc, tb):
         if self._ul is None:
             return
+        _keyed_locks_held.set(max(0, _keyed_locks_held.get() - 1))
 
         async def release_all_locks():
             """Release all locks with comprehensive error handling, protected from cancellation"""

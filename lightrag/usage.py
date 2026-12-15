@@ -247,6 +247,9 @@ class UsageCapture:
 
     def __init__(self) -> None:
         self.counts: Optional[dict[str, Any]] = None
+        # Set by a provider pool: the member that answered this call
+        # (model, host, flat_rate, call_seconds).
+        self.member: Optional[dict[str, Any]] = None
 
     def add_usage(self, token_counts: dict[str, Any]) -> None:
         self.counts = token_counts

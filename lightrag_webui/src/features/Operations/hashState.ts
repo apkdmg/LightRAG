@@ -15,7 +15,7 @@ export type OpsTab = (typeof OPS_TABS)[number]
 /** Sub-views each tab understands; osub values outside these are ignored. */
 export const OPS_SUBS: Record<OpsTab, readonly string[]> = {
   overview: [],
-  processing: ['active', 'stuck', 'backlog', 'failures', 'email', 'pauses', 'runs'],
+  processing: ['active', 'stuck', 'backlog', 'failures', 'email', 'pauses', 'providers', 'runs'],
   logs: ['stream', 'grouped', 'tail'],
   health: ['deps', 'signin', 'workers', 'host', 'config'],
   performance: ['llm', 'deps', 'http', 'throughput', 'concurrency', 'top', 'gpu'],

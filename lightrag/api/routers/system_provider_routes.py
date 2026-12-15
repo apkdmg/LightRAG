@@ -26,7 +26,7 @@ from typing import Any, Literal, Optional
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from pydantic import SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from lightrag.api.dependencies import UserInfo, require_admin
 from lightrag.api.ops.audit import admin_audit
@@ -37,6 +37,7 @@ from lightrag.api.routers.provider_routes import (
     _get_store,
     _lift_provider_pause,
     _merge_slot,
+    _normalize_reasoning,
     _validate_base_url,
 )
 from lightrag.api.startup_resume import MAX_CONCURRENT_RESUMES, _candidate_workspaces
@@ -44,11 +45,14 @@ from lightrag.api.workspace_deletion import persisted_workspaces
 from lightrag.api.workspace_providers import (
     SLOT_ROLES,
     SYSTEM_RECORD_ID,
+    PoolMemberSlot,
     ProviderSlot,
+    SlotPoolConfig,
     WorkspaceProviderConfig,
     WorkspaceProviderError,
     WorkspaceProviderStore,
     _mask_key,
+    masked_pool,
     reconcile_loaded_instances,
     resolve_server_slot_key,
     slot_effective_view,
@@ -71,6 +75,48 @@ _TEST_IMAGE = (
 # Strong references so background emails are not garbage-collected mid-send.
 _email_tasks: set[asyncio.Task] = set()
 _resume_runs: set[asyncio.Task] = set()
+
+
+class PoolMemberInput(BaseModel):
+    """One member of a slot's provider pool, as submitted."""
+
+    name: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9 _.\-]{0,63}$")
+    billing: Literal["subscription", "payg"]
+    base_url: str
+    # Omit to keep the stored key, or to reuse the key in use for this base URL.
+    api_key: Optional[str] = None
+    model: str = Field(min_length=1, max_length=255)
+    limit: int = Field(1, ge=1, le=1000)
+    enabled: bool = True
+    bulk_only: bool = False
+    stream: bool = False
+    wait_budget: float = Field(0.0, ge=0, le=86400)
+    timeout: Optional[float] = Field(None, gt=0, le=7200)
+    reasoning_effort: Optional[str] = None
+
+
+class PoolInput(BaseModel):
+    """A slot's whole pool. Replaces what is stored for the slot."""
+
+    enabled: bool = True
+    members: list[PoolMemberInput] = Field(max_length=16)
+
+
+class PoolMemberPatch(BaseModel):
+    """Changes to one member. Omitted fields are left as they are."""
+
+    enabled: Optional[bool] = None
+    billing: Optional[Literal["subscription", "payg"]] = None
+    model: Optional[str] = Field(None, min_length=1, max_length=255)
+    limit: Optional[int] = Field(None, ge=1, le=1000)
+    bulk_only: Optional[bool] = None
+    stream: Optional[bool] = None
+    wait_budget: Optional[float] = Field(None, ge=0, le=86400)
+    timeout: Optional[float] = Field(None, gt=0, le=7200)
+
+
+class PoolSwitch(BaseModel):
+    enabled: bool
 
 
 class ProviderTestRequest(ProviderSlotInput):
@@ -395,8 +441,251 @@ def _record_change(
         task.add_done_callback(_email_tasks.discard)
 
 
+def _require_slot(slot: str) -> None:
+    if slot not in SLOT_ROLES:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, f"slot must be one of {list(SLOT_ROLES)}"
+        )
+
+
+def _pool_member_key(
+    slot: str,
+    incoming: PoolMemberInput,
+    config: WorkspaceProviderConfig,
+    env_settings,
+) -> SecretStr:
+    """The key for a submitted member: the one given, or one already in use.
+
+    A blank key is filled from the stored member of the same name, then from
+    any pool member, slot or ``.env`` role on the same base URL. A key is never
+    reused for a different base URL.
+    """
+    if incoming.api_key:
+        return SecretStr(incoming.api_key)
+
+    def same_host(url: Optional[str]) -> bool:
+        return (url or "").rstrip("/") == incoming.base_url.rstrip("/")
+
+    stored = [m for pool in config.pools.values() for m in pool.members]
+    named = [
+        m
+        for m in config.pools.get(slot, SlotPoolConfig()).members
+        if m.name == incoming.name
+    ]
+    for member in (*named, *stored):
+        if same_host(member.base_url) and member.api_key:
+            return member.api_key
+    key = resolve_server_slot_key(slot, incoming.base_url, config, env_settings)
+    if key is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Member '{incoming.name}' needs its own API key: no key is in use "
+            f"for {incoming.base_url}",
+        )
+    return key
+
+
+def _pool_summary(pool: Optional[SlotPoolConfig]) -> dict[str, Optional[str]]:
+    """Where a pool sends text, for the change log and email. Never a key."""
+    if pool is None or not pool.is_active():
+        return {"host": "pool off", "model": None}
+    members = [m for m in pool.members if m.is_usable()]
+    return {
+        "host": "; ".join(m.base_url for m in members),
+        "model": "; ".join(m.model for m in members),
+    }
+
+
+def _pools_view(request: Request) -> dict[str, Any]:
+    """Stored pool settings (no keys) with the live state of each pool."""
+    app_state = request.app.state
+    store: WorkspaceProviderStore = app_state.workspace_provider_store
+    registry = getattr(app_state, "llm_pools", None)
+    config = store.get(SYSTEM_RECORD_ID) or WorkspaceProviderConfig()
+    live = registry.snapshot() if registry is not None else {}
+    refused = registry.refused if registry is not None else "pools are not set up"
+    return {
+        "available": not refused,
+        "reason": refused,
+        "pools": {
+            slot: {
+                **masked_pool(config.pools.get(slot, SlotPoolConfig())),
+                "running": slot in live,
+                "live": live.get(slot),
+            }
+            for slot in SLOT_ROLES
+        },
+    }
+
+
+async def _save_pools(
+    request: Request,
+    user: UserInfo,
+    action: str,
+    slot: str,
+    change,
+) -> dict[str, Any]:
+    """Apply ``change`` to the stored pools, then to the running server.
+
+    ``change`` receives the stored config and edits ``config.pools`` in place.
+    """
+    store = _get_store(request)
+    if not store.has_secret():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server is missing WORKSPACE_PROVIDER_SECRET; cannot store "
+            "provider credentials securely.",
+        )
+    app_state = request.app.state
+    # Audited by slot and counts only: never base URLs, models or keys.
+    async with admin_audit(request, user, action, params={"slot": slot}) as audit:
+        config = store.get(SYSTEM_RECORD_ID) or WorkspaceProviderConfig()
+        before = _pool_summary(config.pools.get(slot))
+        change(config)
+        pool = config.pools.get(slot)
+        config.updated_at = datetime.now(timezone.utc).isoformat()
+        config.updated_by = user.username
+        try:
+            if config.is_empty():
+                store.delete(SYSTEM_RECORD_ID, keep_pools=False)
+            else:
+                store.set(SYSTEM_RECORD_ID, config)
+        except WorkspaceProviderError as e:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(e)
+            )
+        await reconcile_loaded_instances(
+            app_state.default_rag,
+            app_state.workspace_manager,
+            store,
+            app_state.env_role_llm_settings,
+        )
+        resumed = await _resume_paused(request, {slot})
+        audit.result_params.update(
+            resumed=resumed,
+            enabled=bool(pool and pool.enabled),
+            members=len(pool.members) if pool else 0,
+        )
+        after = _pool_summary(pool)
+        if before != after:
+            emit_event("system_pool_change", slot=slot, by=user.username)
+            logger.info(
+                f"Provider pool for '{slot}' changed by '{user.username}': "
+                f"{before} -> {after}"
+            )
+            task = asyncio.create_task(
+                email_system_provider_change(
+                    user.username,
+                    {f"{slot} (provider pool)": {"old": before, "new": after}},
+                )
+            )
+            _email_tasks.add(task)
+            task.add_done_callback(_email_tasks.discard)
+        return {**_pools_view(request), "resumed": resumed}
+
+
 def create_system_provider_routes() -> APIRouter:
     router = APIRouter(prefix="/admin/system-provider", tags=["providers"])
+
+    @router.get("/pools")
+    async def get_pools(
+        request: Request, _: UserInfo = Depends(require_signed_in_admin)
+    ):
+        """Each slot's provider pool: its members and what they are doing now."""
+        _get_store(request)
+        return _pools_view(request)
+
+    @router.put("/pools/{slot}")
+    async def set_pool(
+        request: Request,
+        slot: str,
+        body: PoolInput,
+        user: UserInfo = Depends(require_signed_in_admin),
+    ):
+        """Replace a slot's pool and apply it now, with no restart."""
+        _require_slot(slot)
+        names = [m.name for m in body.members]
+        if len(set(names)) != len(names):
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST, "Member names must be unique"
+            )
+        for member in body.members:
+            _validate_base_url(member.base_url)
+        env_settings = request.app.state.env_role_llm_settings
+
+        def change(config: WorkspaceProviderConfig) -> None:
+            members = [
+                PoolMemberSlot(
+                    **m.model_dump(exclude={"api_key", "reasoning_effort"}),
+                    api_key=_pool_member_key(slot, m, config, env_settings),
+                    reasoning_effort=_normalize_reasoning(m.reasoning_effort),
+                )
+                for m in body.members
+            ]
+            config.pools[slot] = SlotPoolConfig(enabled=body.enabled, members=members)
+
+        return await _save_pools(request, user, "system_pool_set", slot, change)
+
+    @router.patch("/pools/{slot}")
+    async def switch_pool(
+        request: Request,
+        slot: str,
+        body: PoolSwitch,
+        user: UserInfo = Depends(require_signed_in_admin),
+    ):
+        """Switch a slot's pool on or off, keeping its members."""
+        _require_slot(slot)
+
+        def change(config: WorkspaceProviderConfig) -> None:
+            if slot not in config.pools:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND, f"No pool is set for '{slot}'"
+                )
+            config.pools[slot].enabled = body.enabled
+
+        return await _save_pools(request, user, "system_pool_switch", slot, change)
+
+    @router.patch("/pools/{slot}/members/{name}")
+    async def update_pool_member(
+        request: Request,
+        slot: str,
+        name: str,
+        body: PoolMemberPatch,
+        user: UserInfo = Depends(require_signed_in_admin),
+    ):
+        """Activate, deactivate or retune one member of a slot's pool."""
+        _require_slot(slot)
+        changes = body.model_dump(exclude_unset=True)
+
+        def change(config: WorkspaceProviderConfig) -> None:
+            pool = config.pools.get(slot)
+            index = (
+                next((i for i, m in enumerate(pool.members) if m.name == name), None)
+                if pool
+                else None
+            )
+            if index is None:
+                raise HTTPException(
+                    status.HTTP_404_NOT_FOUND,
+                    f"No member '{name}' in the pool for '{slot}'",
+                )
+            pool.members[index] = pool.members[index].model_copy(update=changes)
+
+        return await _save_pools(request, user, "system_pool_member", slot, change)
+
+    @router.delete("/pools/{slot}")
+    async def delete_pool(
+        request: Request,
+        slot: str,
+        user: UserInfo = Depends(require_signed_in_admin),
+    ):
+        """Remove a slot's pool. The slot goes back to its single provider."""
+        _require_slot(slot)
+
+        def change(config: WorkspaceProviderConfig) -> None:
+            config.pools.pop(slot, None)
+
+        return await _save_pools(request, user, "system_pool_delete", slot, change)
 
     @router.get("")
     async def get_server_default(

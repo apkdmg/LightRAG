@@ -1850,6 +1850,19 @@ def create_app(args):
         app.state.workspace_provider_store = workspace_provider_store
         # The role settings .env alone gives; the server default falls back here.
         app.state.env_role_llm_settings = resolve_role_llm_settings
+        # Provider pools share one set of counters, so they need one process.
+        from lightrag.api.llm_pools import PoolRegistry, install_pool_registry
+
+        app.state.llm_pools = PoolRegistry(
+            resolve_role_llm_settings,
+            workspace_limit=args.max_async,
+            refused=(
+                f"the server runs {args.workers} workers and a pool needs one"
+                if (args.workers or 1) > 1
+                else ""
+            ),
+        )
+        install_pool_registry(app.state.llm_pools)
         if not workspace_provider_store.has_secret():
             logger.warning(
                 "ENABLE_WORKSPACE_PROVIDERS is on but WORKSPACE_PROVIDER_SECRET "
@@ -1871,6 +1884,9 @@ def create_app(args):
         workspace_provider_store = None
         app.state.workspace_provider_store = None
         _on_instance_ready = None
+        from lightrag.api.llm_pools import install_pool_registry
+
+        install_pool_registry(None)
 
     # Multi-tenancy: wire the factory-based WorkspaceManager when enabled.
     if args.enable_multi_tenancy:

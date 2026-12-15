@@ -69,6 +69,20 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKeyHelpUrl: 'https://app.requesty.ai/api-keys'
   },
   {
+    id: 'synthetic',
+    label: 'Synthetic',
+    baseUrl: 'https://api.synthetic.new/openai/v1',
+    editableBaseUrl: false,
+    suggestedModels: [
+      'syn:large:text',
+      'syn:small:text',
+      'hf:openai/gpt-oss-120b',
+      'infinite:small:vision'
+    ],
+    suggestedVisionModels: ['syn:large:vision', 'syn:small:vision'],
+    apiKeyHelpUrl: 'https://synthetic.new/user-settings/api'
+  },
+  {
     id: CUSTOM_PRESET_ID,
     label: 'Custom (OpenAI-compatible)',
     baseUrl: '',

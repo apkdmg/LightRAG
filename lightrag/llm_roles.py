@@ -18,6 +18,8 @@ from dataclasses import dataclass, field
 from functools import partial, wraps
 from typing import Any, Callable, Mapping
 
+from lightrag.kg.shared_storage import holding_storage_lock
+from lightrag.llm_pool import SUBSCRIPTION, PoolRunner
 from lightrag.provider_rejection import (
     ProviderRejectionEvent,
     classify_provider_rejection,
@@ -110,6 +112,9 @@ class _RoleLLMState:
     timeout: int | None
     metadata: dict[str, Any] = field(default_factory=dict)
     wrapped: Callable[..., object] | None = None
+    # A shared provider pool that takes this role's calls in place of the
+    # role's own queue. Never copied: it belongs to the whole process.
+    pool: PoolRunner | None = None
 
 
 class _RoleLLMMixin:
@@ -206,6 +211,28 @@ class _RoleLLMMixin:
             and (metadata.get("provider_options") or {}) == (provider_options or {})
         )
 
+    def role_llm_uses(
+        self,
+        role: str,
+        *,
+        binding: str | None,
+        model: str | None,
+        host: str | None,
+        api_key: str | None,
+    ) -> bool:
+        """True when the role already calls this endpoint with this key.
+
+        Provider options are left out of it; see role_llm_config_matches for
+        an exact comparison.
+        """
+        metadata = self._role_llm_states[self._normalize_llm_role(role)].metadata
+        return (
+            metadata.get("binding") == binding
+            and metadata.get("model") == model
+            and metadata.get("host") == host
+            and (metadata.get("api_key") or "") == (api_key or "")
+        )
+
     @property
     def role_llm_kwargs(self) -> Mapping[str, dict[str, Any] | None]:
         """Read-only mapping of role name → effective LLM kwargs (None means inherit base)."""
@@ -238,21 +265,85 @@ class _RoleLLMMixin:
         model_kwargs: dict[str, Any],
     ) -> Callable[..., object]:
         spec = ROLES_BY_NAME[role_name]
-        wrapped = priority_limit_async_func_call(
-            max_async,
-            llm_timeout=timeout,
-            queue_name=spec.queue_name,
-        )(
-            partial(
-                raw_func,
-                hashing_kv=self.llm_response_cache,
-                **model_kwargs,
+        runner = self._role_llm_states[role_name].pool
+        if runner is not None:
+            wrapped = self._pooled_role_func(role_name, runner)
+        else:
+            wrapped = priority_limit_async_func_call(
+                max_async,
+                llm_timeout=timeout,
+                queue_name=spec.queue_name,
+            )(
+                partial(
+                    raw_func,
+                    hashing_kv=self.llm_response_cache,
+                    **model_kwargs,
+                )
             )
-        )
         wrapped = self._record_usage(role_name, wrapped)
         if role_name in _QUERY_TIME_ROLES:
             return self._report_provider_rejections(role_name, wrapped)
         return wrapped
+
+    def _pooled_role_func(
+        self, role_name: str, runner: PoolRunner
+    ) -> Callable[..., object]:
+        """Send a role's calls through a shared provider pool.
+
+        Used in place of the role's own queue. The call runs in the caller's
+        task: the pool decides which member takes it and when. The role's
+        metadata is left alone, so its cache identity does not depend on the
+        member that answers.
+        """
+        query_time = role_name in _QUERY_TIME_ROLES
+
+        async def pooled(*args, **kwargs):
+            # Queue controls of the per-role queue mean nothing here.
+            for key in ("_priority", "_timeout", "_queue_timeout"):
+                kwargs.pop(key, None)
+            capture = kwargs.get("token_tracker")
+            workspace = current_usage_scope().workspace or self.workspace or ""
+            # A call that holds a lock never queues: every other document that
+            # needs the same entity would queue behind it. Like a query-time
+            # call it takes a subscription place only if one is free right now.
+            interactive = query_time or holding_storage_lock()
+
+            async def attempt(member):
+                call = runner.member_call(role_name, member)
+                return await call(*args, hashing_kv=self.llm_response_cache, **kwargs)
+
+            result = await runner.pool.run(
+                attempt, workspace=workspace, interactive=interactive
+            )
+            if isinstance(capture, UsageCapture):
+                capture.member = {
+                    **runner.member_details(result.member),
+                    "flat_rate": result.member.billing == SUBSCRIPTION,
+                    "call_seconds": result.call_seconds,
+                }
+            return result.value
+
+        return pooled
+
+    def set_role_llm_pool(self, role: str, runner: PoolRunner | None) -> bool:
+        """Attach a shared provider pool to a role, or detach it with ``None``.
+
+        Calls already sent finish where they are. Returns True if it changed.
+        """
+        role = self._normalize_llm_role(role)
+        state = self._role_llm_states[role]
+        if state.pool is runner:
+            return False
+        old_wrapped, old_pool = state.wrapped, state.pool
+        state.pool = runner
+        try:
+            self._rebuild_single_role_llm_func(role)
+        except Exception:
+            state.pool = old_pool
+            state.wrapped = old_wrapped
+            raise
+        self._schedule_retired_llm_queue_cleanup(old_wrapped)
+        return True
 
     def _record_usage(
         self, role_name: str, func: Callable[..., object]
@@ -272,7 +363,8 @@ class _RoleLLMMixin:
             metadata = self._role_llm_states[role_name].metadata
             scope = current_usage_scope()
             capture = UsageCapture()
-            if metadata.get("binding") in TOKEN_TRACKING_BINDINGS:
+            pooled = self._role_llm_states[role_name].pool is not None
+            if pooled or metadata.get("binding") in TOKEN_TRACKING_BINDINGS:
                 kwargs.setdefault("token_tracker", capture)
             started = time.perf_counter()
 
@@ -342,21 +434,33 @@ class _RoleLLMMixin:
             )
         elif status == "error":
             measured = True
+        # A provider pool answered: record the member that did, not the role's
+        # nominal provider. A flat-rate member costs nothing per call, and the
+        # time spent queueing for it is not provider latency.
+        member = capture.member or {}
+        cost = 0.0 if member.get("flat_rate") else counts.get("cost")
+        if "call_seconds" in member:
+            latency_ms = int(member["call_seconds"] * 1000)
+        else:
+            latency_ms = int((time.perf_counter() - started) * 1000)
         return UsageRecord(
             workspace=scope.workspace or self.workspace or "default",
             purpose=role_name,
             operation=scope.operation_for(role_name),
             source=scope.source or "other",
             client=scope.client,
-            model=metadata.get("model") or self.llm_model_name or "",
-            host=metadata.get("host"),
+            model=member.get("model")
+            or metadata.get("model")
+            or self.llm_model_name
+            or "",
+            host=member.get("host") or metadata.get("host"),
             billing=metadata.get("billing", SYSTEM_BILLING),
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             reasoning_tokens=counts.get("reasoning_tokens", 0),
             cached_tokens=counts.get("cached_tokens", 0),
-            cost=counts.get("cost"),
-            latency_ms=int((time.perf_counter() - started) * 1000),
+            cost=cost,
+            latency_ms=latency_ms,
             status=status,
             estimated=estimated,
             measured=measured,
@@ -514,6 +618,7 @@ class _RoleLLMMixin:
             timeout=state.timeout,
             metadata=deepcopy(state.metadata),
             wrapped=state.wrapped,
+            pool=state.pool,
         )
 
         try:
@@ -568,6 +673,7 @@ class _RoleLLMMixin:
             state.timeout = snapshot.timeout
             state.metadata = snapshot.metadata
             state.wrapped = snapshot.wrapped
+            state.pool = snapshot.pool
             raise
 
         self._log_llm_role_config("updated", role=role)

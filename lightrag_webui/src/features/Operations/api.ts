@@ -35,6 +35,7 @@ import {
   normalizeSignin,
   normalizeTopWorkspaces
 } from './performance/model'
+import { normalizeProviders } from './processing/providers'
 
 /**
  * Operations API client. Every route lives under /admin/ops behind the
@@ -1213,6 +1214,8 @@ export const opsApi = {
     const data = (await get<Partial<Pauses>>('/pauses', params, signal)) ?? {}
     return { ...data, by_slot_kind: data.by_slot_kind ?? {}, items: Array.isArray(data.items) ? data.items : [] }
   },
+  /** Provider places: in use, held by which workspaces, and calls waiting. */
+  providers: async (signal?: AbortSignal) => normalizeProviders(await get('/processing/providers', undefined, signal)),
   workspace: async (ws: string, signal?: AbortSignal) => normalizeWorkspace(await get(`/workspaces/${enc(ws)}`, undefined, signal)),
   feed: async (ws: string, params: Params, signal?: AbortSignal) => normalizeFeed(await get(`/workspaces/${enc(ws)}/feed`, params, signal)),
   documents: async (ws: string, params: Params, signal?: AbortSignal) =>

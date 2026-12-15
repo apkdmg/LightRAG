@@ -86,7 +86,7 @@
     },
     "server": {
       "selectorLabel": "Server default (all workspaces)",
-      "subtitle": "The provider for every workspace without its own. It replaces the values in the server's .env until you return to them.",
+      "subtitle": "Where each job sends its calls, for every workspace without its own provider.",
       "impact_one": "This is the provider for {{count, number}} workspace, unless it has its own.",
       "impact_other": "This is the provider for all {{count, number}} workspaces, except those with their own.",
       "notCovered": "Embedding and the reranker aren't covered here.",
@@ -156,6 +156,147 @@
       "saveFailed": "Failed to save provider",
       "clearFailed": "Failed to clear provider",
       "loadFailed": "Failed to load provider settings"
+    },
+    "jobs": {
+      "intro": "Nothing here is required. A job you leave alone keeps using the provider from the server's .env.",
+      "scope_one": "Changes here reach {{count, number}} workspace.",
+      "scope_other": "Changes here reach {{count, number}} workspaces.",
+      "unavailable": "Extra providers are kept but not used: {{reason}}.",
+      "title": {
+        "extraction": "Extraction",
+        "query": "Query",
+        "vision": "Vision"
+      },
+      "description": {
+        "extraction": "Reads your documents: finds the entities and relations, and the keywords in a question. A fast model that doesn't think for long suits it.",
+        "query": "Writes the answer to a question. A model that reasons well suits it.",
+        "vision": "Describes the images in documents and emails."
+      },
+      "kind": {
+        "subscription": "Subscription",
+        "payg": "Pay as you go"
+      },
+      "kindHelp": {
+        "subscription": "A flat monthly plan. A call costs nothing extra, so it's always used first.",
+        "payg": "Billed per call. Used when every subscription is full, resting or off."
+      },
+      "tag": {
+        "bulkOnly": "ingestion only",
+        "stream": "streamed"
+      },
+      "modelOn": "{{model}} on {{host}}",
+      "wait": {
+        "none": "When it's full, ingestion moves on at once.",
+        "minutes_one": "When it's full, ingestion waits up to {{count, number}} minute for a place.",
+        "minutes_other": "When it's full, ingestion waits up to {{count, number}} minutes for a place.",
+        "seconds_one": "When it's full, ingestion waits up to {{count, number}} second for a place.",
+        "seconds_other": "When it's full, ingestion waits up to {{count, number}} seconds for a place."
+      },
+      "state": {
+        "ready": "{{inFlight, number}} of {{limit, number}} in use",
+        "busy": "Full: {{inFlight, number}} of {{limit, number}} in use",
+        "resting": "Resting for {{seconds, number}} s",
+        "noKey": "Needs an API key",
+        "off": "Off",
+        "idle": "Paused"
+      },
+      "rest": {
+        "rejected": "It refused more calls.",
+        "quota": "Its plan or budget is used up.",
+        "denied": "It rejected the key.",
+        "unavailable": "It isn't answering."
+      },
+      "counts": "{{answered, number}} answered, {{rejected, number}} refused or failed",
+      "thenPayg": "When every subscription is full",
+      "thenWait": "When these are full, calls wait for a free place.",
+      "pausedNote": "Paused. Calls are going to the default provider at the bottom.",
+      "pause": "Pause all",
+      "resume": "Resume",
+      "add": "Add a provider",
+      "invite": "Have a monthly plan? Add it and it's used first. The provider above can stay behind it for the overflow.",
+      "useLabel": "Use {{name}}",
+      "edit": "Edit",
+      "editLabel": "Edit {{name}}",
+      "moveEarlier": "Try earlier",
+      "moveLater": "Try later",
+      "default": {
+        "title": "Default provider",
+        "fromEnv": "from the server's .env",
+        "setHere": "set here",
+        "on": "on {{host}}",
+        "inUse": "In use",
+        "standby": "Not in use while a provider above is on.",
+        "inUseInstead": "In use, because no provider above is on.",
+        "change": "Change"
+      },
+      "toast": {
+        "added": "{{name}} added and in use.",
+        "addedWith": "{{name}} added, with {{other}} behind it.",
+        "saved": "{{name}} saved.",
+        "removed": "{{name}} removed.",
+        "on": "{{name}} is in use again.",
+        "off": "{{name}} is off. Calls already sent to it will finish.",
+        "order": "Order saved.",
+        "paused": "Paused. This job is back on its default provider.",
+        "resumed": "Resumed.",
+        "ingestionResumed_one": "Ingestion resumed in {{count, number}} workspace.",
+        "ingestionResumed_other": "Ingestion resumed in {{count, number}} workspaces."
+      },
+      "dialog": {
+        "addTitle": "Add a provider for {{job}}",
+        "editTitle": "Edit {{name}}",
+        "addLede": "Any OpenAI-compatible provider. Document text goes to it as soon as you add it.",
+        "editLede": "Changes apply at once. Calls already sent finish as they were.",
+        "paidHow": "How is it paid for?",
+        "limit": "Calls at a time",
+        "limitHelp": "Set this to what the provider allows. Past it, the provider refuses calls.",
+        "waitQuestion": "When it's full, ingestion",
+        "waitNone": "moves on",
+        "waitMinutes_one": "waits {{count, number}} min",
+        "waitMinutes_other": "waits {{count, number}} min",
+        "waitOther": "other",
+        "waitSeconds": "seconds",
+        "waitHelp": "Waiting keeps more work on the subscription. Questions never wait.",
+        "keepDefault": "Keep {{model}} on {{host}} behind it, for the calls it can't take",
+        "keepDefaultHelp": "Added as pay as you go, {{limit, number}} calls at a time. You can change it afterwards.",
+        "more": "More options",
+        "name": "Name on this page",
+        "timeout": "Timeout (seconds)",
+        "timeoutPlaceholder": "Job default",
+        "bulkOnly": "Ingestion only",
+        "bulkOnlyHelp": "Never used for questions. For a slow provider.",
+        "stream": "Ask for streamed answers",
+        "streamHelp": "Some provider modes only answer as a stream.",
+        "test": "Test connection",
+        "add": "Add provider",
+        "save": "Save changes",
+        "remove": "Remove",
+        "removeConfirm": "Remove for good",
+        "place": "Tried number {{place, number}} of {{total, number}} {{kind}}."
+      },
+      "defaultDialog": {
+        "title": "Default provider for {{job}}",
+        "lede": "The one provider this job uses when no other is on.",
+        "fromEnv": "It comes from the server's .env until you change it here.",
+        "returnConfirm": "Return to .env now"
+      },
+      "errors": {
+        "nameRequired": "Name is required",
+        "nameInvalid": "Use letters, digits, spaces, dots, dashes or underscores in the name, starting with a letter or digit",
+        "nameTaken": "Another provider in this job has that name",
+        "baseUrlRequired": "Base URL is required",
+        "modelRequired": "Model is required",
+        "limitInvalid": "Calls at a time must be a whole number from 1 to 1000",
+        "waitInvalid": "The wait must be from 0 to 86400 seconds",
+        "timeoutInvalid": "The timeout must be from 1 to 7200 seconds, or empty",
+        "keyRequired": "This provider needs its own API key: no key is in use for its base URL"
+      },
+      "kindPlural": {
+        "subscription": "subscriptions",
+        "payg": "pay-as-you-go providers"
+      },
+      "waiting_one": "{{count, number}} call is waiting for a place.",
+      "waiting_other": "{{count, number}} calls are waiting for a place."
     }
   },
   "workspaceSettings": {
@@ -1761,6 +1902,7 @@
       "failures": "Failures",
       "email": "Email queue",
       "pauses": "Pauses",
+      "providers": "Providers",
       "runs": "Runs"
     },
     "docStatus": {
@@ -3700,6 +3842,61 @@
       },
       "noReading": "No reading from the GPU exporter yet. The first one arrives with the next probe cycle.",
       "checked": "Read {{time}} from the GPU exporter"
+    },
+    "providers": {
+      "title": "Provider places",
+      "note": "LLM calls in flight on each provider, across every workspace. One document makes many calls, so these are not documents.",
+      "openProviders": "Open Providers",
+      "unavailable": "Sharing a job between providers is not running on this server: {{reason}}.",
+      "summary": "{{inUse}} of {{limit}} places in use",
+      "waiting_one": "{{countText}} call waiting",
+      "waiting_other": "{{countText}} calls waiting",
+      "waitingNone": "No calls waiting",
+      "perWorkspace": "A workspace may hold up to {{limit}} places at a time.",
+      "single": "One provider: {{model}} on {{host}}. Its calls queue in each workspace; the Performance tab counts them.",
+      "singleUnknown": "One provider. Its calls queue in each workspace; the Performance tab counts them.",
+      "paused": "Its shared providers are paused, so it is on its default provider.",
+      "col": {
+        "provider": "Provider",
+        "places": "Places in use",
+        "state": "Now",
+        "heldBy": "Held by",
+        "calls": "Since start"
+      },
+      "kind": {
+        "subscription": "Subscription",
+        "payg": "Pay as you go"
+      },
+      "bulkOnly": "ingestion only",
+      "places": "{{inUse}} of {{limit}}",
+      "placesLabel": "{{name}}: {{inUse}} of {{limit}} places in use",
+      "state": {
+        "off": "Off",
+        "resting": "Resting {{seconds}} s",
+        "full": "Full",
+        "busy": "Taking calls",
+        "idle": "Idle"
+      },
+      "rest": {
+        "rejected": "it refused more calls",
+        "quota": "its plan or budget is used up",
+        "denied": "it rejected the key",
+        "unavailable": "it isn't answering"
+      },
+      "holder": "{{workspace}} × {{places}}",
+      "moreHolders_one": "and {{countText}} more workspace",
+      "moreHolders_other": "and {{countText}} more workspaces",
+      "nobody": "Nobody",
+      "calls": "{{answered}} answered, {{refused}} refused or failed",
+      "workspacesTitle": "Workspaces using {{job}} now",
+      "wcol": {
+        "workspace": "Workspace",
+        "places": "Places held",
+        "waiting": "Calls waiting"
+      },
+      "moreWorkspaces_one": "{{countText}} more workspace is not listed.",
+      "moreWorkspaces_other": "{{countText}} more workspaces are not listed.",
+      "none": "Nothing is set up."
     }
   },
   "admin": {

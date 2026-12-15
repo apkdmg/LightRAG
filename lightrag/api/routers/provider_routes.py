@@ -13,9 +13,10 @@ Each slot carries ``base_url`` + ``api_key`` + ``model`` and an optional
 ``reasoning_effort`` (none/low/medium/high). The system default is the fallback
 when a slot has no override.
 
-Changes take effect with **no server restart**: after persisting, the cached
-LightRAG instance is invalidated, so the next request rebuilds it and the
-build-time hook re-applies the (new) overrides.
+Changes take effect with **no server restart** and without rebuilding the
+workspace's instance: its roles are switched in place, so a pipeline that is
+running keeps going. A workspace that is not loaded picks the new settings up
+when it is next built.
 
 Registered only when both multi-tenancy and ``ENABLE_WORKSPACE_PROVIDERS`` are
 enabled. Fork-only and self-contained.
@@ -49,6 +50,7 @@ from lightrag.api.workspace_providers import (
     WorkspaceProviderConfig,
     WorkspaceProviderError,
     WorkspaceProviderStore,
+    refresh_workspace_providers,
     slot_effective_view,
 )
 
@@ -89,12 +91,53 @@ async def _lift_provider_pause(workspace: str) -> bool:
     return bool(pause)
 
 
+async def _pipeline_busy(workspace: str) -> bool:
+    """True while the workspace's pipeline is processing or deleting."""
+    from lightrag.exceptions import PipelineNotInitializedError
+    from lightrag.kg.shared_storage import get_namespace_data
+
+    try:
+        pipeline_status = await get_namespace_data(
+            "pipeline_status", workspace=workspace
+        )
+    except PipelineNotInitializedError:
+        return False
+    return bool(pipeline_status.get("busy") or pipeline_status.get("destructive_busy"))
+
+
+async def _apply_provider_change(
+    request: Request, workspace_manager, workspace: str
+) -> None:
+    """Make a loaded workspace use its stored providers, without rebuilding it.
+
+    Rebuilding closes the instance's storages. Doing that under a running
+    pipeline stops the run and leaves the workspace marked busy until the
+    server restarts, so the roles are switched in place instead.
+    """
+    rag = workspace_manager.loaded_instance(workspace)
+    if rag is None:
+        return  # built with the new settings when it is next needed
+    try:
+        refresh_workspace_providers(
+            rag,
+            workspace,
+            _get_store(request),
+            request.app.state.env_role_llm_settings,
+        )
+    except Exception as e:
+        logger.error(
+            f"Could not switch providers in place for workspace '{workspace}': {e}"
+        )
+        # A rebuild applies them too, but only when nothing is running.
+        if not await _pipeline_busy(workspace):
+            await workspace_manager.invalidate(workspace)
+
+
 async def _resume_paused_ingestion(workspace_manager, workspace: str) -> None:
     """Lift a provider-rejection pause after new credentials are saved.
 
-    The pause lives in the workspace's shared pipeline_status, so it outlives
-    the instance rebuild; clear it and restart the pipeline on the fresh
-    instance so the waiting documents go through with the new key.
+    The pause lives in the workspace's shared pipeline_status; clear it and
+    start the pipeline so the waiting documents go through with the new key.
     """
     if not await _lift_provider_pause(workspace):
         return
@@ -334,7 +377,7 @@ def create_provider_routes(api_key: Optional[str] = None) -> APIRouter:
 
         for slot in provided:
             emit_event("byo_change", workspace=workspace, slot=slot)
-        await workspace_manager.invalidate(workspace)
+        await _apply_provider_change(request, workspace_manager, workspace)
         await _resume_paused_ingestion(workspace_manager, workspace)
         logger.info(
             f"Provider config updated for workspace '{workspace}' by "
@@ -358,7 +401,7 @@ def create_provider_routes(api_key: Optional[str] = None) -> APIRouter:
             )
         store = _get_store(request)
         removed = store.delete(workspace, which=slot)
-        await workspace_manager.invalidate(workspace)
+        await _apply_provider_change(request, workspace_manager, workspace)
         emit_event("byo_change", workspace=workspace, slot=slot)
         await _resume_paused_ingestion(workspace_manager, workspace)
         logger.info(

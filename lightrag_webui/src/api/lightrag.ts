@@ -1583,6 +1583,110 @@ export const clearServerProvider = async (slot: ProviderSlotKey): Promise<Server
   return response.data
 }
 
+/** How a pool member is paid for. Subscriptions are always used first. */
+export type PoolBilling = 'subscription' | 'payg'
+
+/** One member of a slot's provider pool, as stored. Never carries a key. */
+export type PoolMemberView = {
+  name: string
+  billing: PoolBilling
+  base_url: string
+  model: string
+  limit: number
+  enabled: boolean
+  bulk_only: boolean
+  stream: boolean
+  wait_budget: number
+  timeout: number | null
+  reasoning_effort: string | null
+  api_key_set: boolean
+  api_key_preview: string
+}
+
+/** What a member is doing right now in the running pool. */
+export type PoolLiveMember = {
+  name: string
+  limit: number
+  enabled: boolean
+  in_flight: number
+  resting_seconds: number
+  resting_for: string
+  call_seconds: number
+  answered: number
+  rejected: number
+  failed: number
+}
+
+export type SlotPoolView = {
+  enabled: boolean
+  members: PoolMemberView[]
+  running: boolean
+  live: { waiting: number; workspace_limit: number; members: PoolLiveMember[] } | null
+}
+
+export type ServerPoolsView = {
+  /** False when pools cannot run on this server; `reason` says why. */
+  available: boolean
+  reason: string
+  pools: Record<ProviderSlotKey, SlotPoolView>
+  resumed?: number
+}
+
+/** A member as submitted. Omit `api_key` to keep or reuse a key for its base URL. */
+export type PoolMemberInput = Omit<PoolMemberView, 'api_key_set' | 'api_key_preview'> & {
+  api_key?: string
+}
+
+export type PoolMemberPatch = Partial<
+  Pick<
+    PoolMemberView,
+    'enabled' | 'billing' | 'model' | 'limit' | 'bulk_only' | 'stream' | 'wait_budget' | 'timeout'
+  >
+>
+
+/** Admin-only: each slot's provider pool and its live state. */
+export const getServerPools = async (): Promise<ServerPoolsView> => {
+  const response = await axiosInstance.get('/admin/system-provider/pools')
+  return response.data
+}
+
+/** Admin-only: replace a slot's pool. It applies immediately. */
+export const setServerPool = async (
+  slot: ProviderSlotKey,
+  pool: { enabled: boolean; members: PoolMemberInput[] }
+): Promise<ServerPoolsView> => {
+  const response = await axiosInstance.put(`/admin/system-provider/pools/${slot}`, pool)
+  return response.data
+}
+
+/** Admin-only: switch a slot's pool on or off, keeping its members. */
+export const switchServerPool = async (
+  slot: ProviderSlotKey,
+  enabled: boolean
+): Promise<ServerPoolsView> => {
+  const response = await axiosInstance.patch(`/admin/system-provider/pools/${slot}`, { enabled })
+  return response.data
+}
+
+/** Admin-only: activate, deactivate or retune one member of a slot's pool. */
+export const updateServerPoolMember = async (
+  slot: ProviderSlotKey,
+  name: string,
+  patch: PoolMemberPatch
+): Promise<ServerPoolsView> => {
+  const response = await axiosInstance.patch(
+    `/admin/system-provider/pools/${slot}/members/${encodeURIComponent(name)}`,
+    patch
+  )
+  return response.data
+}
+
+/** Admin-only: remove a slot's pool. The slot goes back to its single provider. */
+export const deleteServerPool = async (slot: ProviderSlotKey): Promise<ServerPoolsView> => {
+  const response = await axiosInstance.delete(`/admin/system-provider/pools/${slot}`)
+  return response.data
+}
+
 /** A workspace as listed by the admin endpoint. */
 export type AdminWorkspace = {
   workspace_id: string
