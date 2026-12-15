@@ -101,12 +101,61 @@ class ProviderSlot(BaseModel):
         return bool(self.base_url and self.api_key and self.api_key.get_secret_value())
 
 
+class PoolMemberSlot(BaseModel):
+    """One member of a slot's provider pool (see ``lightrag/llm_pool.py``).
+
+    An OpenAI-compatible endpoint plus the generic properties the pool works
+    from. ``name`` is the admin's label; nothing interprets it.
+    """
+
+    name: str
+    billing: str  # "subscription" | "payg"
+    base_url: str
+    api_key: Optional[SecretStr] = None
+    model: str
+    limit: int = 1
+    enabled: bool = True
+    # Ingestion only: never used for query-time calls.
+    bulk_only: bool = False
+    # Ask for a streamed answer and join the pieces (some modes require it).
+    stream: bool = False
+    # Seconds an ingestion call may queue for this member. 0 = never queue.
+    wait_budget: float = 0.0
+    # Seconds one attempt may take. None = the role's own timeout.
+    timeout: Optional[float] = None
+    reasoning_effort: Optional[str] = None
+
+    def is_usable(self) -> bool:
+        return bool(
+            self.enabled
+            and self.base_url
+            and self.model
+            and self.api_key
+            and self.api_key.get_secret_value()
+        )
+
+
+class SlotPoolConfig(BaseModel):
+    """A slot's provider pool. Off, or with no usable member, changes nothing."""
+
+    enabled: bool = False
+    members: list[PoolMemberSlot] = Field(default_factory=list)
+
+    def is_active(self) -> bool:
+        return self.enabled and any(m.is_usable() for m in self.members)
+
+
 class WorkspaceProviderConfig(BaseModel):
-    """Full per-workspace provider configuration (three role-group slots)."""
+    """Full per-workspace provider configuration (three role-group slots).
+
+    ``pools`` is read on the server default record only: a pool is shared by
+    every workspace that has no provider of its own for the slot.
+    """
 
     extraction: ProviderSlot = Field(default_factory=ProviderSlot)
     query: ProviderSlot = Field(default_factory=ProviderSlot)
     vision: ProviderSlot = Field(default_factory=ProviderSlot)
+    pools: dict[str, SlotPoolConfig] = Field(default_factory=dict)
     updated_at: Optional[str] = None
     updated_by: Optional[str] = None
 
@@ -118,6 +167,7 @@ class WorkspaceProviderConfig(BaseModel):
             self.extraction.is_active()
             or self.query.is_active()
             or self.vision.is_active()
+            or self.pools
         )
 
 
@@ -246,6 +296,7 @@ class WorkspaceProviderStore:
                 extraction=self._decode_slot(raw.get("extraction") or legacy, fernet),
                 query=self._decode_slot(raw.get("query") or legacy, fernet),
                 vision=self._decode_slot(raw.get("vision"), fernet),
+                pools=self._decode_pools(raw.get("pools"), fernet),
                 updated_at=raw.get("updated_at"),
                 updated_by=raw.get("updated_by"),
             )
@@ -271,6 +322,43 @@ class WorkspaceProviderStore:
             preset_id=data.get("preset_id"),
         )
 
+    def _decode_pools(
+        self, data: Optional[dict], fernet: Fernet
+    ) -> dict[str, SlotPoolConfig]:
+        pools: dict[str, SlotPoolConfig] = {}
+        for slot_name, raw_pool in (data or {}).items():
+            if slot_name not in SLOT_ROLES or not isinstance(raw_pool, dict):
+                continue
+            members = []
+            for raw in raw_pool.get("members") or []:
+                fields = {k: v for k, v in raw.items() if k != "api_key_enc"}
+                enc = raw.get("api_key_enc")
+                if enc:
+                    fields["api_key"] = SecretStr(
+                        fernet.decrypt(enc.encode("utf-8")).decode("utf-8")
+                    )
+                members.append(PoolMemberSlot(**fields))
+            pools[slot_name] = SlotPoolConfig(
+                enabled=bool(raw_pool.get("enabled")), members=members
+            )
+        return pools
+
+    def _encode_pools(
+        self, pools: dict[str, SlotPoolConfig], fernet: Fernet
+    ) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for slot_name, pool in pools.items():
+            members = []
+            for member in pool.members:
+                fields = member.model_dump(exclude={"api_key"})
+                if member.api_key and member.api_key.get_secret_value():
+                    fields["api_key_enc"] = fernet.encrypt(
+                        member.api_key.get_secret_value().encode("utf-8")
+                    ).decode("utf-8")
+                members.append(fields)
+            out[slot_name] = {"enabled": pool.enabled, "members": members}
+        return out
+
     # -- write -----------------------------------------------------------
     def set(self, workspace_id: str, config: WorkspaceProviderConfig) -> None:
         """Encrypt secrets and persist a workspace's provider config."""
@@ -282,6 +370,8 @@ class WorkspaceProviderStore:
             "updated_at": config.updated_at or datetime.now(timezone.utc).isoformat(),
             "updated_by": config.updated_by,
         }
+        if config.pools:
+            payload["pools"] = self._encode_pools(config.pools, fernet)
         path = self._path(workspace_id)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(".json.tmp")
@@ -303,7 +393,9 @@ class WorkspaceProviderStore:
         return out
 
     # -- delete ----------------------------------------------------------
-    def delete(self, workspace_id: str, which: str = "all") -> bool:
+    def delete(
+        self, workspace_id: str, which: str = "all", *, keep_pools: bool = True
+    ) -> bool:
         """Remove an override.
 
         ``which`` may be ``"all"`` (delete the whole record) or a slot name
@@ -314,6 +406,17 @@ class WorkspaceProviderStore:
         if not path.exists():
             return False
         if which == "all":
+            # Provider pools are a setting of their own: returning the slots to
+            # ``.env`` must not drop them.
+            kept = self.get(workspace_id) if keep_pools else None
+            if kept is not None and kept.pools:
+                self.set(
+                    workspace_id,
+                    WorkspaceProviderConfig(
+                        pools=kept.pools, updated_by=kept.updated_by
+                    ),
+                )
+                return True
             try:
                 path.unlink()
                 logger.info(f"Deleted provider config for workspace '{workspace_id}'")
@@ -372,6 +475,8 @@ async def _apply_slot(rag: Any, roles: tuple[str, ...], slot: ProviderSlot) -> N
             model=slot.model,
             provider_options=provider_options,
         )
+        # A workspace's own provider is never pooled with the server's.
+        rag.set_role_llm_pool(role, None)
         # Usage recording reads this: calls on this role now bill the owner's key.
         rag.set_role_llm_metadata(role, billing=BYO_BILLING)
 
@@ -452,24 +557,38 @@ def reconcile_system_provider(
     Swaps wrappers in place instead of rebuilding the instance, so a running
     pipeline keeps going: calls already sent finish on the old provider, and
     later ones use the new one. Returns the roles that changed.
+
+    A slot with a provider pool switched on sends its calls through that pool
+    instead. The role's own settings are still kept in step with the slot (or
+    ``.env``): they are what the role returns to when the pool is switched off,
+    and they keep its cache identity the same whichever member answers.
     """
+    from lightrag.api.llm_pools import pool_registry
+
     system = store.get(SYSTEM_RECORD_ID)
     own = store.get(workspace_id) if workspace_id is not None else None
+    registry = pool_registry()
+    if registry is not None:
+        registry.sync(system)
     changed: list[str] = []
     for slot_name, roles in SLOT_ROLES.items():
         if own is not None and own.slot(slot_name).is_active():
+            for role in roles:
+                rag.set_role_llm_pool(role, None)
             continue
         slot = system.slot(slot_name) if system is not None else None
         if slot is not None and not slot.is_active():
             slot = None
+        runner = registry.runner(slot_name) if registry is not None else None
         for role in roles:
             try:
                 target = _system_role_target(slot, env_settings(role))
-                if rag.role_llm_config_matches(role, **target):
-                    continue
-                rag.update_llm_role_config(role, **target)
-                rag.set_role_llm_metadata(role, billing=SYSTEM_BILLING)
-                changed.append(role)
+                if not rag.role_llm_config_matches(role, **target):
+                    rag.update_llm_role_config(role, **target)
+                    rag.set_role_llm_metadata(role, billing=SYSTEM_BILLING)
+                    changed.append(role)
+                if rag.set_role_llm_pool(role, runner) and role not in changed:
+                    changed.append(role)
             except Exception as e:
                 # One role failing to build must not stop the others.
                 logger.error(
@@ -568,6 +687,21 @@ def slot_effective_view(role_cfg: dict[str, Any], active: bool) -> dict[str, Any
         "reasoning_effort": options.get("reasoning_effort"),
         "source": "custom" if active else "system_default",
     }
+
+
+def masked_pool(pool: SlotPoolConfig) -> dict[str, Any]:
+    """A secret-free view of a slot's pool for API responses."""
+    members = []
+    for member in pool.members:
+        plain = member.api_key.get_secret_value() if member.api_key else ""
+        members.append(
+            {
+                **member.model_dump(exclude={"api_key"}),
+                "api_key_set": bool(plain),
+                "api_key_preview": _mask_key(plain),
+            }
+        )
+    return {"enabled": pool.enabled, "members": members}
 
 
 def _masked_slot(slot: ProviderSlot) -> dict[str, Any]:

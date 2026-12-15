@@ -33,6 +33,7 @@ import { PROVIDER_SLOT_META, getPreset, presetForBaseUrl } from '@/features/prov
 import ProviderSlotFields, { type SlotDraft } from '@/features/ProviderSlotFields'
 import OwnProviderWorkspacesDialog from '@/features/OwnProviderWorkspacesDialog'
 import ServerProviderReviewDialog from '@/features/ServerProviderReviewDialog'
+import ServerPoolPanel from '@/features/ServerPoolPanel'
 import { knownKeyPreview, sameBaseUrl } from '@/features/serverProviderKeys'
 
 // The destructive color alone is too dark to read on the dark theme.
@@ -345,6 +346,8 @@ export default function ServerProviderPanel({ onManageWorkspace }: ServerProvide
           />
         ))}
       </div>
+
+      <ServerPoolPanel server={view} readOnly={view.status === 'no_secret'} />
 
       {view.updated_at && (
         <p className="text-xs text-muted-foreground">

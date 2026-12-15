@@ -213,6 +213,9 @@ class _FakeRag:
     def set_role_llm_metadata(self, role, **metadata):
         self.metadata[role] = metadata
 
+    def set_role_llm_pool(self, role, runner):
+        return False
+
 
 async def test_apply_maps_slots_to_roles(tmp_path):
     store = _store(tmp_path)

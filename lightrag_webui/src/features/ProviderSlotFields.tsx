@@ -24,20 +24,23 @@ export interface SlotDraft {
   reasoning: string // '' = default, else none|low|medium|high
 }
 
-interface ProviderSlotFieldsProps {
+interface ProviderSlotFieldsProps<D extends SlotDraft> {
   slot: ProviderSlotKey
-  draft: SlotDraft
-  setDraft: Dispatch<SetStateAction<SlotDraft>>
+  draft: D
+  setDraft: Dispatch<SetStateAction<D>>
   apiKeyPlaceholder: string
 }
 
-/** The provider form fields shared by workspace providers and the server default. */
-export default function ProviderSlotFields({
+/**
+ * The provider form fields shared by workspace providers, the server default
+ * and provider pool members. A draft may carry more fields than these.
+ */
+export default function ProviderSlotFields<D extends SlotDraft>({
   slot,
   draft,
   setDraft,
   apiKeyPlaceholder
-}: ProviderSlotFieldsProps) {
+}: ProviderSlotFieldsProps<D>) {
   const { t } = useTranslation()
   const preset: ProviderPreset = getPreset(draft.presetId)
   const suggestedModels = slot === 'vision' ? preset.suggestedVisionModels : preset.suggestedModels
