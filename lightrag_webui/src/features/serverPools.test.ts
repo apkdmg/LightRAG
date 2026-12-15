@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'bun:test'
-import type { PoolMemberView, ServerPoolsView, SlotPoolView } from '@/api/lightrag'
+import type {
+  PoolMemberView,
+  ServerPoolsView,
+  ServerProviderSlot,
+  SlotPoolView
+} from '@/api/lightrag'
 import {
   NEW_MEMBER,
+  hostOf,
+  overflowFromDefault,
+  suggestName,
   type DraftError,
   draftFromMember,
   inputFromMember,
@@ -160,4 +168,57 @@ test('a stored member round-trips without its key', () => {
   expect('api_key_preview' in input).toBe(false)
   const draft = draftFromMember(stored, 'custom')
   expect(memberFromDraft(draft, true, [], true)).toEqual({ member: input })
+})
+
+describe('names', () => {
+  test('a name is made valid and unique', () => {
+    expect(suggestName('Synthetic', [])).toBe('Synthetic')
+    expect(suggestName('Synthetic', ['Synthetic'])).toBe('Synthetic 2')
+    expect(suggestName('Synthetic', ['Synthetic', 'Synthetic 2'])).toBe('Synthetic 3')
+    expect(suggestName('127.0.0.1:8801', [])).toBe('127.0.0.1 8801')
+    expect(suggestName('  (beta) plan!', [])).toBe('beta plan')
+    expect(suggestName('', [])).toBe('provider')
+  })
+
+  test('the host is read from a base URL', () => {
+    expect(hostOf('https://router.example.ai/v1')).toBe('router.example.ai')
+    expect(hostOf('not a url')).toBe('not a url')
+    expect(hostOf(null)).toBe('')
+  })
+})
+
+describe('overflowFromDefault', () => {
+  const slot = (over: object = {}): ServerProviderSlot =>
+    ({
+      effective: {
+        binding: 'openai',
+        host: 'https://paid.example/v1',
+        model: 'paid-model',
+        reasoning_effort: null,
+        source: 'env',
+        api_key_preview: '...8888',
+        ...over
+      }
+    }) as ServerProviderSlot
+  const added = inputFromMember(member('Synthetic'))
+
+  test('keeps the job provider behind a new subscription, without a key', () => {
+    const behind = overflowFromDefault(slot(), added, 'Paid')
+    expect(behind?.billing).toBe('payg')
+    expect(behind?.base_url).toBe('https://paid.example/v1')
+    expect(behind?.model).toBe('paid-model')
+    expect(behind?.name).toBe('Paid')
+    expect(behind && 'api_key' in behind).toBe(false)
+  })
+
+  test('never gives two providers the same name', () => {
+    expect(overflowFromDefault(slot(), added, 'Synthetic')?.name).toBe('Synthetic 2')
+  })
+
+  test('offers nothing when the provider cannot be pooled or is the same one', () => {
+    expect(overflowFromDefault(slot({ binding: 'bedrock' }), added, 'x')).toBeNull()
+    expect(overflowFromDefault(slot({ model: null }), added, 'x')).toBeNull()
+    const same = slot({ host: 'https://flat.example/v1/', model: 'Synthetic-model' })
+    expect(overflowFromDefault(same, added, 'x')).toBeNull()
+  })
 })

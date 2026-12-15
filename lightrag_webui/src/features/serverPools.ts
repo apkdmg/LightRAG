@@ -4,6 +4,7 @@ import type {
   PoolMemberView,
   ProviderSlotKey,
   ServerPoolsView,
+  ServerProviderSlot,
   ServerProviderView,
   SlotPoolView
 } from '@/api/lightrag'
@@ -187,4 +188,63 @@ export function memberState(pool: SlotPoolView, member: PoolMemberView): MemberS
   if (!pool.running || !live) return 'idle'
   if (live.resting_seconds > 0) return 'resting'
   return live.in_flight >= live.limit ? 'busy' : 'ready'
+}
+
+/** Waits offered as one-click choices, in seconds. Anything else is "custom". */
+export const WAIT_CHOICES = [0, 60, 300, 600]
+
+/** How many calls a pay-as-you-go member takes at a time unless told otherwise. */
+export const DEFAULT_PAYG_LIMIT = 32
+
+export const hostOf = (url: string | null | undefined): string => {
+  if (!url) return ''
+  try {
+    return new URL(url).host
+  } catch {
+    return url
+  }
+}
+
+/** A valid member name close to `label` that no other member has. */
+export function suggestName(label: string, taken: string[]): string {
+  const base =
+    label
+      .replace(/[^A-Za-z0-9 _.-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[^A-Za-z0-9]+/, '')
+      .slice(0, 56) || 'provider'
+  if (!taken.includes(base)) return base
+  for (let n = 2; ; n += 1) {
+    const name = `${base} ${n}`
+    if (!taken.includes(name)) return name
+  }
+}
+
+/**
+ * The provider a job uses today, as a pay-as-you-go member behind a new
+ * subscription. Null when it is not OpenAI-compatible or is the same provider
+ * as `besides`. The server fills in its key: it already has one for this URL.
+ */
+export function overflowFromDefault(
+  slot: ServerProviderSlot,
+  besides: PoolMemberInput,
+  label: string
+): PoolMemberInput | null {
+  const { binding, host, model } = slot.effective
+  if (binding !== 'openai' || !host || !model) return null
+  if (sameBaseUrl(host, besides.base_url) && model === besides.model) return null
+  return {
+    name: suggestName(label || hostOf(host), [besides.name]),
+    billing: 'payg',
+    base_url: host,
+    model,
+    limit: DEFAULT_PAYG_LIMIT,
+    enabled: true,
+    bulk_only: false,
+    stream: false,
+    wait_budget: 0,
+    timeout: null,
+    reasoning_effort: slot.effective.reasoning_effort || null
+  }
 }

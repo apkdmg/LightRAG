@@ -817,3 +817,36 @@ limit get refused and rested, deactivated a provider, removed the pool.
 
 Not run: the WebUI's own `bun test`, because Bun is not installed on this Mac.
 The page's logic tests were run under Node with a stand-in for Bun's test API.
+
+### 9.13 Providers page redesign (2026-12-15)
+
+The owner found the first page confusing: four open forms, two places to enter
+a provider, and no sign that everything was optional. Section 9.12's separate
+pool card is replaced.
+
+**The idea:** each job is a route. A short vertical line with one stop per
+provider, in the order calls try them. Nothing can be typed until the admin
+asks to add or change something.
+
+- **One section per job** (Extraction, Query, Vision), stacked. No forms on
+  the page.
+- **A job left alone** shows one stop: the provider in use, where it comes
+  from, and Change.
+- **A job with providers added** shows them as numbered stops: filled for a
+  subscription, hollow for pay as you go, with a note where the route crosses
+  from one kind to the other. Each stop has its live state, an on/off switch
+  and Edit. The default provider sits last and says it is not in use.
+- **Adding the first subscription** offers to keep the job's current provider
+  behind it for overflow, so the usual setup is one dialog.
+- **The dialog** asks how the provider is paid for, then for the provider, how
+  many calls it takes at a time, and how long ingestion may wait, as choices.
+  Less common settings are under "More options". Reordering and removing are
+  in the edit dialog.
+- **"Pause all"** returns a job to its default provider without losing the
+  list.
+- The word "pool" is not used on the page.
+
+Files: `ServerProviderPanel.tsx`, `ServerJobSection.tsx`,
+`PoolMemberDialog.tsx`, `DefaultProviderDialog.tsx`, `serverPools.ts`,
+`components/ui/Switch.tsx`. `ServerPoolPanel.tsx` is removed. The server and
+the admin API are unchanged.
