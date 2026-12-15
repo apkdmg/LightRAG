@@ -504,3 +504,88 @@ def test_the_pool_names_no_provider():
     source = Path(llm_pool.__file__).read_text(encoding="utf-8").lower()
     for word in ("synthetic", "requesty", "openai", "deepseek"):
         assert word not in source
+
+
+# -------------------------------------------------------------- who holds what
+
+
+async def test_snapshot_says_which_workspace_holds_each_place():
+    providers = Providers(flat=6 * TICK, paid=6 * TICK)
+    pool = pool_of(flat(limit=2), paid(limit=2), workspace_limit=8)
+    tasks = [asyncio.create_task(pool.run(providers, workspace="a")) for _ in range(3)]
+    tasks += [asyncio.create_task(pool.run(providers, workspace="b")) for _ in range(3)]
+    await asyncio.sleep(TICK)
+    snapshot = pool.snapshot()
+    by_name = {m["name"]: m for m in snapshot["members"]}
+    assert by_name["flat"]["holders"] == [{"workspace": "a", "places": 2}]
+    assert by_name["paid"]["holders"] == [
+        {"workspace": "a", "places": 1},
+        {"workspace": "b", "places": 1},
+    ]
+    assert by_name["paid"]["holder_count"] == 2
+    assert snapshot["waiting"] == 2 and snapshot["waiting_interactive"] == 0
+    assert snapshot["workspaces"] == [
+        {"workspace": "a", "running": 3, "waiting": 0},
+        {"workspace": "b", "running": 1, "waiting": 2},
+    ]
+    assert snapshot["workspace_count"] == 2
+    await asyncio.gather(*tasks)
+    done = pool.snapshot()
+    assert all(m["holders"] == [] for m in done["members"])
+    assert done["workspaces"] == [] and pool._held == {}
+
+
+async def test_snapshot_stays_small_with_many_workspaces():
+    providers = Providers(paid=4 * TICK)
+    pool = pool_of(paid(limit=50), workspace_limit=8)
+    tasks = [
+        asyncio.create_task(pool.run(providers, workspace=f"ws{i:03d}"))
+        for i in range(200)
+    ]
+    await asyncio.sleep(TICK)
+    snapshot = pool.snapshot()
+    member = snapshot["members"][0]
+    assert len(member["holders"]) == 10 and member["holder_count"] == 50
+    assert len(snapshot["workspaces"]) == 10 and snapshot["workspace_count"] == 200
+    assert snapshot["waiting"] == 150
+    await asyncio.gather(*tasks)
+
+
+async def test_a_cancelled_or_failed_call_gives_its_place_back_in_the_snapshot():
+    failing = Providers()
+    failing.fail("flat", StatusError(400))
+    pool = pool_of(flat())
+    with pytest.raises(StatusError):
+        await pool.run(failing, workspace="a")
+    assert pool._held == {}
+
+    slow = Providers(paid=50 * TICK)
+    pool = pool_of(paid(limit=1))
+    running = asyncio.create_task(pool.run(slow, workspace="a"))
+    await asyncio.sleep(3 * TICK)
+    assert pool.snapshot()["members"][0]["holders"] == [{"workspace": "a", "places": 1}]
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    assert pool._held == {}
+    assert pool.snapshot()["workspaces"] == []
+
+
+async def test_a_call_queued_for_payg_takes_the_subscription_when_its_rest_ends(
+    quick_rests,
+):
+    providers = Providers(paid=20 * TICK)
+    providers.fail("flat", StatusError(429))
+    pool = pool_of(flat(limit=1), paid(limit=1))
+    # The first call is refused by the subscription, which rests, and holds
+    # the only pay-as-you-go place for a long time.
+    holder = asyncio.create_task(pool.run(providers, workspace="a"))
+    await asyncio.sleep(2 * TICK)
+    # The second arrives during the rest and queues behind the first.
+    queued = asyncio.create_task(pool.run(providers, workspace="b"))
+    await asyncio.sleep(TICK)
+    assert pool.snapshot()["waiting"] == 1
+    # When the rest ends it takes the subscription instead of waiting on.
+    result = await asyncio.wait_for(queued, 10 * TICK)
+    assert result.member.name == "flat"
+    assert (await holder).member.name == "paid"

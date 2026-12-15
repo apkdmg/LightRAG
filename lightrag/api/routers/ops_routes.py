@@ -55,6 +55,7 @@ from lightrag.api.ops.auth import (
     require_ops_client,
 )
 from lightrag.api.ops.health import dep_card
+from lightrag.api.ops.providers import provider_places
 from lightrag.api.ops.context import (
     REQUEST_ID_HEADER,
     current_request_id,
@@ -643,6 +644,17 @@ async def pauses(
             "page_size": page_size,
         },
     )
+
+
+@router.get("/processing/providers")
+async def processing_providers(request: Request) -> dict[str, Any]:
+    """Provider places: in use, held by which workspaces, and calls waiting.
+
+    Read from this process's memory, so it answers without the ops store.
+    """
+    service = _service(request)
+    body = provider_places(request.app.state)
+    return {"generated_at": _generated_at(), "manager": service.reader.state, **body}
 
 
 @router.get("/workspaces/{ws}")

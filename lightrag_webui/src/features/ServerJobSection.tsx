@@ -388,6 +388,11 @@ export default function ServerJobSection({
               total
             })}
           </p>
+          {pool.running && !!pool.live?.waiting && (
+            <p className="mt-1 text-xs font-medium">
+              {t('providerSettings.jobs.waiting', { count: pool.live.waiting })}
+            </p>
+          )}
         </div>
         {hasMembers && (
           <Button

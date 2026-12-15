@@ -13,13 +13,14 @@ import BacklogView from './processing/BacklogView'
 import EmailQueueView from './processing/EmailQueueView'
 import FailuresView from './processing/FailuresView'
 import PausesView from './processing/PausesView'
+import ProvidersView from './processing/ProvidersView'
 import RunsView from './processing/RunsView'
 import StuckView from './processing/StuckView'
 
 /** Backlog totals come from a 10 s server cache; 15 s keeps the bar honest without extra load. */
 const SUMMARY_SECONDS = 15
 
-type Sub = 'active' | 'stuck' | 'backlog' | 'failures' | 'email' | 'pauses' | 'runs'
+type Sub = 'active' | 'stuck' | 'backlog' | 'failures' | 'email' | 'pauses' | 'providers' | 'runs'
 
 const MIX: { key: 'pending' | 'parsing' | 'analyzing' | 'processing' | 'failed'; color: string }[] = [
   { key: 'pending', color: 'var(--ops-unknown)' },
@@ -72,7 +73,7 @@ function BacklogBar({ data, onPick }: { data: ProcessingSummary; onPick: (key: s
 
 /**
  * Processing across all workspaces (§2.4): the backlog bar, then one of
- * Active · Stuck · Backlog · Failures · Email queue · Pauses · Runs. Only the
+ * Active · Stuck · Backlog · Failures · Email queue · Pauses · Providers · Runs. Only the
  * visible view polls. Everything here is read-only.
  */
 export default function ProcessingTab() {
@@ -99,6 +100,7 @@ export default function ProcessingTab() {
     { value: 'failures', label: `${t('operations.sub.failures')}${count(s?.backlog?.failed)}` },
     { value: 'email', label: `${t('operations.sub.email')}${count(s?.email_queue?.total)}` },
     { value: 'pauses', label: `${t('operations.sub.pauses')}${count(s?.pauses?.count)}` },
+    { value: 'providers', label: t('operations.sub.providers') },
     { value: 'runs', label: t('operations.sub.runs') }
   ]
 
@@ -122,6 +124,7 @@ export default function ProcessingTab() {
         {sub === 'failures' ? <FailuresView /> : null}
         {sub === 'email' ? <EmailQueueView /> : null}
         {sub === 'pauses' ? <PausesView /> : null}
+        {sub === 'providers' ? <ProvidersView /> : null}
         {sub === 'runs' ? <RunsView /> : null}
       </div>
     </div>

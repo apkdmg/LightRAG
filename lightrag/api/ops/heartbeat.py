@@ -41,6 +41,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Iterable, Optional
 
+from lightrag.api.ops.providers import pool_queue_counts
 from lightrag.api.ops import metrics as ops_metrics
 from lightrag.kg import shared_storage
 
@@ -471,6 +472,23 @@ class Heartbeat:
                 top.append(
                     {"workspace": getattr(rag, "workspace", "") or "", **per_instance}
                 )
+        # Calls that go through a shared provider pool never enter those
+        # per-workspace queues: add them, or routed work would look idle.
+        by_workspace = {row["workspace"]: row for row in top}
+        for purpose, counts in pool_queue_counts(self.app_state).items():
+            seen_role["llm"] = True
+            target = llm_roles.setdefault(purpose, dict.fromkeys(_QUEUE_KEYS, 0))
+            for key in _QUEUE_KEYS:
+                sums["llm"][key] += counts[key]
+                target[key] += counts[key]
+            for holder in counts["workspaces"]:
+                row = by_workspace.get(holder["workspace"])
+                if row is None:
+                    row = {"workspace": holder["workspace"], "running": 0, "queued": 0}
+                    by_workspace[holder["workspace"]] = row
+                    top.append(row)
+                row["running"] += holder["running"]
+                row["queued"] += holder["waiting"]
         top.sort(key=lambda t: (-(t["queued"] + t["running"]), t["workspace"]))
         return {
             "instances": len(instances),

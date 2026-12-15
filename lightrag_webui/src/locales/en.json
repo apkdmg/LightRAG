@@ -294,7 +294,9 @@
       "kindPlural": {
         "subscription": "subscriptions",
         "payg": "pay-as-you-go providers"
-      }
+      },
+      "waiting_one": "{{count, number}} call is waiting for a place.",
+      "waiting_other": "{{count, number}} calls are waiting for a place."
     }
   },
   "workspaceSettings": {
@@ -1900,6 +1902,7 @@
       "failures": "Failures",
       "email": "Email queue",
       "pauses": "Pauses",
+      "providers": "Providers",
       "runs": "Runs"
     },
     "docStatus": {
@@ -3839,6 +3842,61 @@
       },
       "noReading": "No reading from the GPU exporter yet. The first one arrives with the next probe cycle.",
       "checked": "Read {{time}} from the GPU exporter"
+    },
+    "providers": {
+      "title": "Provider places",
+      "note": "LLM calls in flight on each provider, across every workspace. One document makes many calls, so these are not documents.",
+      "openProviders": "Open Providers",
+      "unavailable": "Sharing a job between providers is not running on this server: {{reason}}.",
+      "summary": "{{inUse}} of {{limit}} places in use",
+      "waiting_one": "{{countText}} call waiting",
+      "waiting_other": "{{countText}} calls waiting",
+      "waitingNone": "No calls waiting",
+      "perWorkspace": "A workspace may hold up to {{limit}} places at a time.",
+      "single": "One provider: {{model}} on {{host}}. Its calls queue in each workspace; the Performance tab counts them.",
+      "singleUnknown": "One provider. Its calls queue in each workspace; the Performance tab counts them.",
+      "paused": "Its shared providers are paused, so it is on its default provider.",
+      "col": {
+        "provider": "Provider",
+        "places": "Places in use",
+        "state": "Now",
+        "heldBy": "Held by",
+        "calls": "Since start"
+      },
+      "kind": {
+        "subscription": "Subscription",
+        "payg": "Pay as you go"
+      },
+      "bulkOnly": "ingestion only",
+      "places": "{{inUse}} of {{limit}}",
+      "placesLabel": "{{name}}: {{inUse}} of {{limit}} places in use",
+      "state": {
+        "off": "Off",
+        "resting": "Resting {{seconds}} s",
+        "full": "Full",
+        "busy": "Taking calls",
+        "idle": "Idle"
+      },
+      "rest": {
+        "rejected": "it refused more calls",
+        "quota": "its plan or budget is used up",
+        "denied": "it rejected the key",
+        "unavailable": "it isn't answering"
+      },
+      "holder": "{{workspace}} × {{places}}",
+      "moreHolders_one": "and {{countText}} more workspace",
+      "moreHolders_other": "and {{countText}} more workspaces",
+      "nobody": "Nobody",
+      "calls": "{{answered}} answered, {{refused}} refused or failed",
+      "workspacesTitle": "Workspaces using {{job}} now",
+      "wcol": {
+        "workspace": "Workspace",
+        "places": "Places held",
+        "waiting": "Calls waiting"
+      },
+      "moreWorkspaces_one": "{{countText}} more workspace is not listed.",
+      "moreWorkspaces_other": "{{countText}} more workspaces are not listed.",
+      "none": "Nothing is set up."
     }
   },
   "admin": {

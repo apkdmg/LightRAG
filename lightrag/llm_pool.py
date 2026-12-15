@@ -252,6 +252,8 @@ class ProviderPool:
         self._turn = 0
         # Member name -> calls queued that would take a place on it.
         self._waiting_on: dict[str, int] = {}
+        # Member name -> workspace -> places that workspace holds on it now.
+        self._held: dict[str, dict[str, int]] = {}
         self._timer: Optional[asyncio.TimerHandle] = None
 
     # ------------------------------------------------------------------ config
@@ -344,6 +346,8 @@ class ProviderPool:
         if state.probing:
             state.probe_out = True
         self._running[key] = self._running.get(key, 0) + 1
+        held = self._held.setdefault(member.name, {})
+        held[waiter.workspace] = held.get(waiter.workspace, 0) + 1
         self._turn += 1
         self._served[waiter.workspace] = self._turn
         if not waiter.future.done():
@@ -464,6 +468,15 @@ class ProviderPool:
                 state.probe_out = False
             if state.in_flight == 0 and self._member(name) is None:
                 del self._states[name]
+        held = self._held.get(name)
+        if held is not None:
+            places = held.get(workspace, 0) - 1
+            if places > 0:
+                held[workspace] = places
+            else:
+                held.pop(workspace, None)
+                if not held:
+                    del self._held[name]
         key = (interactive, workspace)
         left = self._running.get(key, 0) - 1
         if left > 0:
@@ -631,9 +644,10 @@ class ProviderPool:
 
             if awake:
                 # Any place at all. Subscriptions stay in, so a call queued
-                # behind a full pay-as-you-go member still takes a free one.
+                # behind a full pay-as-you-go member still takes a free one;
+                # so do resting members, for when their rest ends.
                 member = await self._acquire(
-                    awake, workspace=workspace, interactive=interactive, max_wait=None
+                    usable, workspace=workspace, interactive=interactive, max_wait=None
                 )
                 if member is not None:
                     return member
@@ -671,13 +685,20 @@ class ProviderPool:
 
     # ------------------------------------------------------------------ status
 
-    def snapshot(self) -> dict[str, Any]:
-        """A plain view of the pool for the admin API."""
+    def snapshot(self, top: int = 10) -> dict[str, Any]:
+        """A plain view of the pool for the admin API.
+
+        Workspaces are listed busiest first and cut to ``top``, so the answer
+        stays small however many workspaces share the pool.
+        """
         now = self._clock()
         waiting = sum(len(q) for q in self._queues.values())
         members = []
         for member in self._config.members:
             state = self._states[member.name]
+            holders = sorted(
+                self._held.get(member.name, {}).items(), key=lambda h: (-h[1], h[0])
+            )
             members.append(
                 {
                     **{
@@ -699,13 +720,38 @@ class ProviderPool:
                     "answered": state.answered,
                     "rejected": state.rejected,
                     "failed": state.failed,
+                    "holders": [
+                        {"workspace": workspace, "places": places}
+                        for workspace, places in holders[:top]
+                    ],
+                    "holder_count": len(holders),
                 }
             )
+        # Per workspace: places held on any member, and calls queued.
+        activity: dict[str, dict[str, int]] = {}
+        for (_, workspace), count in self._running.items():
+            row = activity.setdefault(workspace, {"running": 0, "waiting": 0})
+            row["running"] += count
+        for (_, workspace), queue in self._queues.items():
+            row = activity.setdefault(workspace, {"running": 0, "waiting": 0})
+            row["waiting"] += len(queue)
+        busiest = sorted(
+            activity.items(),
+            key=lambda a: (-(a[1]["running"] + a[1]["waiting"]), a[0]),
+        )
         return {
             "name": self.name,
             "workspace_limit": self._config.workspace_limit,
             "waiting": waiting,
+            "waiting_interactive": sum(
+                len(q) for (interactive, _), q in self._queues.items() if interactive
+            ),
             "members": members,
+            "workspaces": [
+                {"workspace": workspace, **counts}
+                for workspace, counts in busiest[:top]
+            ],
+            "workspace_count": len(activity),
         }
 
 

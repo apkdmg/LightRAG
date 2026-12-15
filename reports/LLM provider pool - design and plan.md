@@ -850,3 +850,29 @@ Files: `ServerProviderPanel.tsx`, `ServerJobSection.tsx`,
 `PoolMemberDialog.tsx`, `DefaultProviderDialog.tsx`, `serverPools.ts`,
 `components/ui/Switch.tsx`. `ServerPoolPanel.tsx` is removed. The server and
 the admin API are unchanged.
+
+### 9.14 Provider places in the Operations console (2026-12-15)
+
+Asked for after the first deploy: the Operations console could not show the
+places a provider's limit gives out, and its chart of running and queued LLM
+calls had stopped counting calls that go through a shared route.
+
+- **Pool:** records which workspace holds each place. Its snapshot lists, per
+  provider, the workspaces holding places, and per job the workspaces with
+  places held and calls waiting, cut to the ten busiest.
+- **Endpoint:** `GET /admin/ops/processing/providers`, admin only. Read from
+  the process's memory, so it answers without the ops store. It returns host
+  names and models, never keys or full base URLs.
+- **Page:** Processing gets a "Providers" view, refreshed every 5 s. Per job:
+  places in use out of the total, calls waiting, and a row per provider with
+  its places, state, who holds them and its counts since start. A job on one
+  provider says so.
+- **Heartbeat:** adds each running pool's in-flight and waiting calls to the
+  running and queued counts, by purpose and by workspace, so the Performance
+  chart is complete again.
+- **Providers page:** a job shows how many calls are waiting for a place.
+- **Pool rule, found while checking the page:** a call queued while a
+  subscription was resting now takes that subscription when its rest ends.
+  Before, it kept waiting for pay as you go only.
+
+Counts are since the server started; they reset on a restart.
