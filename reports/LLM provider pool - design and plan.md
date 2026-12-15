@@ -876,3 +876,38 @@ calls had stopped counting calls that go through a shared route.
   Before, it kept waiting for pay as you go only.
 
 Counts are since the server started; they reset on a restart.
+
+### 9.15 Own-provider changes no longer rebuild the workspace (2026-12-15)
+
+**What happened on prod.** At 14:00 a workspace's own extraction provider was
+cleared while that workspace was 90 documents into a 127-document run. The
+route rebuilt the workspace's instance, which closes its storages. The run
+logged its last line 48 seconds later and the workspace stayed marked busy, so
+new work queued behind a run that no longer existed. Only a restart cleared it.
+
+**The fix.** Saving or clearing a workspace's own provider now switches the
+roles on the live instance, the way a server default change already does:
+
+- Slots without an own provider go to the server default or its shared route;
+  slots with one go to it. A role already on the right provider is left alone.
+- Nothing waits: the old call queue drains in the background, so the request
+  returns at once and a run in progress carries on.
+- A workspace that is not loaded needs nothing; it is built with the new
+  settings when next used.
+- If the switch itself fails, the old rebuild is used only when the workspace
+  is not processing or deleting.
+- Clearing an own provider that was identical to the server default used to
+  leave the calls labelled as the owner's. They are labelled as the server's
+  again.
+
+**Checked.** A real pipeline run that crosses a save and a clear finishes all
+its documents and ends not busy. The routes never rebuild a loaded instance.
+
+**Not reproduced.** The hang itself could not be reproduced locally: file
+storage keeps working after it is closed, unlike prod's Postgres, Milvus and
+Neo4j. The cause is read from prod's log, where the rebuild is logged 48
+seconds before the run's last line.
+
+**Still able to close a busy instance:** the workspace manager's
+least-recently-used eviction, which runs only when more workspaces are loaded
+than `MAX_WORKSPACE_INSTANCES` (10,000 on prod).

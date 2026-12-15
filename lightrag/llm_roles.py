@@ -211,6 +211,28 @@ class _RoleLLMMixin:
             and (metadata.get("provider_options") or {}) == (provider_options or {})
         )
 
+    def role_llm_uses(
+        self,
+        role: str,
+        *,
+        binding: str | None,
+        model: str | None,
+        host: str | None,
+        api_key: str | None,
+    ) -> bool:
+        """True when the role already calls this endpoint with this key.
+
+        Provider options are left out of it; see role_llm_config_matches for
+        an exact comparison.
+        """
+        metadata = self._role_llm_states[self._normalize_llm_role(role)].metadata
+        return (
+            metadata.get("binding") == binding
+            and metadata.get("model") == model
+            and metadata.get("host") == host
+            and (metadata.get("api_key") or "") == (api_key or "")
+        )
+
     @property
     def role_llm_kwargs(self) -> Mapping[str, dict[str, Any] | None]:
         """Read-only mapping of role name → effective LLM kwargs (None means inherit base)."""

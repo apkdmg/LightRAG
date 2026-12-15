@@ -454,31 +454,101 @@ class WorkspaceProviderStore:
         }
 
 
+def _own_role_settings(rag: Any, role: str, slot: ProviderSlot) -> dict[str, Any]:
+    """What a role runs with on a workspace's own provider."""
+    provider_options = None
+    if slot.reasoning_effort:
+        # Merge onto the role's existing (scrubbed) provider options so we
+        # don't drop temperature/etc.; get_llm_role_config never leaks keys.
+        current = rag.get_llm_role_config(role)
+        provider_options = dict(
+            (current.get("metadata") or {}).get("provider_options") or {}
+        )
+        provider_options["reasoning_effort"] = slot.reasoning_effort
+    return {
+        "binding": OVERRIDE_BINDING,
+        "host": slot.base_url,
+        "api_key": slot.api_key.get_secret_value(),
+        "model": slot.model,
+        "provider_options": provider_options,
+    }
+
+
 async def _apply_slot(rag: Any, roles: tuple[str, ...], slot: ProviderSlot) -> None:
     """Apply one slot's override to its role(s) via the public role API."""
-    api_key = slot.api_key.get_secret_value()
     for role in roles:
-        provider_options = None
-        if slot.reasoning_effort:
-            # Merge onto the role's existing (scrubbed) provider options so we
-            # don't drop temperature/etc.; get_llm_role_config never leaks keys.
-            current = rag.get_llm_role_config(role)
-            provider_options = dict(
-                (current.get("metadata") or {}).get("provider_options") or {}
-            )
-            provider_options["reasoning_effort"] = slot.reasoning_effort
-        await rag.aupdate_llm_role_config(
-            role,
-            binding=OVERRIDE_BINDING,
-            host=slot.base_url,
-            api_key=api_key,
-            model=slot.model,
-            provider_options=provider_options,
-        )
+        await rag.aupdate_llm_role_config(role, **_own_role_settings(rag, role, slot))
         # A workspace's own provider is never pooled with the server's.
         rag.set_role_llm_pool(role, None)
         # Usage recording reads this: calls on this role now bill the owner's key.
         rag.set_role_llm_metadata(role, billing=BYO_BILLING)
+
+
+def _apply_slot_in_place(
+    rag: Any, roles: tuple[str, ...], slot: ProviderSlot
+) -> list[str]:
+    """Put a running instance's role(s) on the workspace's own provider.
+
+    Unlike :func:`_apply_slot` this never waits: the role's wrapper is swapped
+    and the old queue drains in the background, so a pipeline that is running
+    keeps going. A role already on this provider is left alone.
+    """
+    changed: list[str] = []
+    for role in roles:
+        settings = _own_role_settings(rag, role, slot)
+        options = settings["provider_options"]
+        current = (rag.get_llm_role_config(role).get("metadata") or {}).get(
+            "provider_options"
+        ) or {}
+        same = rag.role_llm_uses(
+            role,
+            binding=settings["binding"],
+            model=settings["model"],
+            host=settings["host"],
+            api_key=settings["api_key"],
+        ) and (
+            options is None
+            or options.get("reasoning_effort") == current.get("reasoning_effort")
+        )
+        if not same:
+            rag.update_llm_role_config(role, **settings)
+            changed.append(role)
+        rag.set_role_llm_pool(role, None)
+        rag.set_role_llm_metadata(role, billing=BYO_BILLING)
+    return changed
+
+
+def refresh_workspace_providers(
+    rag: Any,
+    workspace_id: str,
+    store: "WorkspaceProviderStore",
+    env_settings: Callable[[str], dict[str, Any]],
+) -> list[str]:
+    """Bring a loaded instance in line with its stored providers, in place.
+
+    Called after a workspace's own provider is saved or cleared. The instance
+    is not rebuilt and its storages stay open, so a pipeline that is running
+    keeps going: calls already sent finish on the old provider, later ones use
+    the new one. Rebuilding instead would close the storages under the run and
+    leave the workspace marked busy with nothing running.
+
+    Returns the roles whose provider changed.
+    """
+    # Slots without an own provider go to the server default (or its pool).
+    changed = reconcile_system_provider(rag, workspace_id, store, env_settings)
+    own = store.get(workspace_id)
+    for slot_name, roles in SLOT_ROLES.items():
+        slot = own.slot(slot_name) if own is not None else None
+        if slot is not None and slot.is_active():
+            changed += [
+                r for r in _apply_slot_in_place(rag, roles, slot) if r not in changed
+            ]
+        else:
+            # These calls are the server's again, whatever the role was
+            # labelled before.
+            for role in roles:
+                rag.set_role_llm_metadata(role, billing=SYSTEM_BILLING)
+    return changed
 
 
 async def apply_workspace_provider_overrides(
